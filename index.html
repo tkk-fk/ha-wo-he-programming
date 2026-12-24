@@ -375,7 +375,8 @@ const MAX_BLOCKS = 7;
 
 /* ---------- 文を よみとる（純粋関数） ----------
    ことばの じゅんばんではなく、くっつきのことばで やくわりを きめる。
-   free: なまえなら なんでも「は」で うごける（おだい なしの とき）
+   free: おだい なしの とき。文の形が あっていれば、いみが ふしぎでも うごく
+         （いぬ は とり を ころがす、さかな は いぬ を はこぶ など）
    うごける → {ok:true, act:{v,s,o,d}}
    うごけない → {ok:false, ask:ふきだし, who:だれの上に,
                  slots:{at,kinds}  ことばが たりない ところ
@@ -408,29 +409,30 @@ function readSentence(toks,free){
     if(d&&K(d)==='animal') return part('だれ？',d);
     return no('だれ？',null,{slots:{at:0,kinds:'np'}});
   }
-  if(K(s)!=='animal'&&!(free&&!takesO)) return word('だれ？',s);
-  if(takesO&&!o&&d&&K(d)!=='place') return part('なにを？',d);
-  if(d&&(K(d)!=='place'||d.id===s.id)) return word('どこへ？',d);
+  if(!free&&K(s)!=='animal') return word('だれ？',s);
+  if(!free&&takesO&&!o&&d&&K(d)!=='place') return part('なにを？',d);
+  if(!free&&d&&(K(d)!=='place'||d.id===s.id)) return word('どこへ？',d);
   const ok={ok:true,act:{v:verb,s:s.id,o:o?o.id:null,d:d?d.id:null}};
   switch(verb){
     case 'neru': return o?extra(o):d?extra(d):ok;
     case 'aruku': case 'hashiru': case 'tobu': case 'iku':
       if(o){
-        if(d||K(o)!=='place'||o.id===s.id) return extra(o);
+        if(d||K(o)!=='place'||(!free&&o.id===s.id)) return extra(o);
+        if(free&&verb!=='iku') return ok;
         if((verb==='aruku'||verb==='hashiru')&&o.id!=='ie') return ok;
         return part('どこへ？',o);
       }
       return verb==='iku'&&!d?need('どこへ？'):ok;
     case 'taberu':
       if(!o) return need('なにを？');
-      if(!W[o.id].food) return word('なにを？',o);
+      if(!free&&!W[o.id].food) return word('なにを？',o);
       return d?extra(d):ok;
     case 'hakobu': case 'korogasu':
       if(!o) return need('なにを？');
-      return K(o)==='thing'?ok:word('なにを？',o);
+      return free||K(o)==='thing'?ok:word('なにを？',o);
     case 'oikakeru':
       if(!o) return need('なにを？');
-      if(o.id===s.id||K(o)==='place') return word('なにを？',o);
+      if(!free&&(o.id===s.id||K(o)==='place')) return word('なにを？',o);
       return d?extra(d):ok;
   }
 }
@@ -630,6 +632,8 @@ window.addEventListener('orientationchange',()=>setTimeout(layout,250));
 
 /* x=まんなか, y=あしもと */
 function put(p,x,y,ms,ease){
+  /* ステージの そとに でないように */
+  x=Math.max(p.size*.5,Math.min(SW-p.size*.5,x)); y=Math.max(p.size*.92+2,y);
   p.x=x; p.y=y;
   p.el.style.transition=ms?'transform '+ms+'ms '+(ease||'linear'):'none';
   p.el.style.transform='translate('+(x-p.size/2).toFixed(1)+'px,'+(y-p.size*.92).toFixed(1)+'px)';
@@ -671,7 +675,13 @@ async function fly(p,x,y){
   put(p,x,y,900,'ease-in'); await sleep(900); pose(p);
 }
 /* ばしょの まえに たつ ところ */
-function spot(d){ const q=P[d]; return [q.x-U*.1, SH*.68]; }
+function spot(d,p){
+  const q=P[d]; if(W[d].k==='place') return [q.x-U*.1, SH*.68];
+  /* どうぶつや ものの ところへ → その となり */
+  const g=(q.size+p.size)*.45, side=p.x>q.x?1:-1;
+  let x=q.x+side*g; if(x<p.size*.45||x>SW-p.size*.45) x=q.x-side*g;
+  return [x,q.y];
+}
 /* ひろい ほうへ */
 const roomy=(p,r)=>{ const m=Math.max(SW*.08,p.size*.5); return p.x<=SW*.5?Math.min(SW-m,p.x+SW*r):Math.max(m,p.x-SW*r); };
 /* くちの いち（えの 100ぶんの いくつ） */
@@ -680,9 +690,13 @@ const MOUTH={inu:[90,50],neko:[84,46],tori:[90,56]};
 async function perform(a){
   const s=P[a.s], o=a.o&&P[a.o], d=a.d&&P[a.d];
   s.top=200; if(o) o.top=300;   /* うごく ものを てまえに */
+  if(o===s){ /* じぶんを … その場で くるくる */
+    pose(s,'walk'); spin(s,720,1600); await sleep(1700); pose(s); spin(s,-720,0); return;
+  }
+  if(d===s&&!o){ await hops(s,s.x,s.y,2); return; }
   if(a.v==='neru'){ pose(s,'sleep'); await sleep(2200); return; }
   if(a.v==='iku'||(d&&!o)){
-    const [x,y]=spot(a.d);
+    const [x,y]=spot(a.d,s);
     if(a.v==='tobu') await (a.s==='tori'?fly(s,x,y):hops(s,x,y,4));
     else await go(s,x,y,a.v==='hashiru'?'run':'walk');
     return;
@@ -708,29 +722,31 @@ async function perform(a){
   if(a.v==='taberu'){
     await go(s,o.x-near,o.y+1,'walk');
     /* たべものを くちもとへ */
-    const m=MOUTH[a.s], mx=s.x+(m[0]-50)/100*s.size, my=s.y-s.size*.92+m[1]/100*s.size;
+    const m=MOUTH[a.s]||[80,50], mx=s.x+(m[0]-50)/100*s.size, my=s.y-s.size*.92+m[1]/100*s.size;
     put(o,mx+o.size*.3,my+o.size*.37,450,'ease-out'); await sleep(600);
     for(const k of [.66,.36,0]){ pose(s,'chomp'); await sleep(230); shrink(o,k); await sleep(420); }
-    pose(s); await hops(s,s.x,s.y,1); return;
+    pose(s); await hops(s,s.x,s.y,1);
+    if(!W[a.o].food){ await sleep(300); put(o,o.x,o.y+o.size*.2,0); shrink(o,1); await sleep(400); }   /* たべものでなければ もどってくる */
+    return;
   }
   if(a.v==='hakobu'){
     await go(s,o.x-near*.5,o.y+1,'walk');
     const lift=s.size*.8;
     put(o,s.x,s.y-lift,450,'ease-out'); await sleep(520);
-    const [x,y]=d?spot(a.d):[roomy(s,.36),s.y], ms=span(s,x,y,.22), left=x<s.x;
+    const [x,y]=d?spot(a.d,s):[roomy(s,.36),s.y], ms=span(s,x,y,.22), left=x<s.x;
     if(Math.abs(x-s.x)>2) face(s,left); pose(s,'walk'); put(s,x,y,ms); put(o,x,y-lift,ms); await sleep(ms); pose(s);
     await sleep(150); const side=left?-1:1;
     put(o,x+side*near,y+1,450,'ease-in'); await sleep(500); return;
   }
   if(a.v==='korogasu'){
-    const [x,y]=d?spot(a.d):[o.x<SW*.7?SW*.93:SW*.45,o.y], dir=x<o.x?-1:1;
+    const [x,y]=d?spot(a.d,o):[o.x<SW*.7?SW*.93:SW*.45,o.y], dir=x<o.x?-1:1;
     await go(s,o.x-dir*near,o.y-1,'walk'); face(s,dir<0);
     const ms=span(o,x,y,.22), deg=dir*Math.max(180,Math.round(Math.hypot(x-o.x,y-o.y)/(Math.PI*o.size*.75))*360);
     pose(s,'walk'); spin(o,deg,ms); put(o,x,y,ms); put(s,x-dir*near,y-1,ms); await sleep(ms); pose(s); return;
   }
   if(a.v==='oikakeru'){
-    const thing=W[a.o].k==='thing';
-    const flee=async(x,ms)=>{ if(thing) spin(o,(x<o.x?-1:1)*360*Math.max(1,Math.round(Math.abs(x-o.x)/(Math.PI*o.size*.75))),ms); else{ face(o,x<o.x); pose(o,'run'); } put(o,x,o.y,ms); };
+    const thing=W[a.o].k==='thing', house=W[a.o].k==='place';
+    const flee=async(x,ms)=>{ if(thing) spin(o,(x<o.x?-1:1)*360*Math.max(1,Math.round(Math.abs(x-o.x)/(Math.PI*o.size*.75))),ms); else if(house) pose(o,'walk'); else{ face(o,x<o.x); pose(o,'run'); } put(o,x,o.y,ms); };
     const gap=(s.size+o.size)*.62, v=SW*.42/1000, R=SW-o.size*.6, Lx=o.size*.6;
     /* おいかける がわから みて、にげる むきを きめる */
     let dir=s.x<o.x?1:-1;
